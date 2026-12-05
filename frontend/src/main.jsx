@@ -1,0 +1,127 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { CalendarDays, MapPin, Search, ArrowRight, Ticket, Users, Sparkles, Music2, Cpu, Palette, Film, LoaderCircle, TriangleAlert, X, Check, ChevronDown, Menu, Moon, Sun } from 'lucide-react';
+import './style.css';
+
+const API = 'https://campus-connect2-g5wo.onrender.com';
+const art = {
+  tech: 'https://images.unsplash.com/photo-1519389950473-47ba0277781c?auto=format&fit=crop&w=1000&q=85',
+  music: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?auto=format&fit=crop&w=1000&q=85',
+  film: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1000&q=85',
+  art: 'https://images.unsplash.com/photo-1513364776144-60967b0f800f?auto=format&fit=crop&w=1000&q=85',
+  campus: 'https://images.unsplash.com/photo-1523580494863-6f3031224c94?auto=format&fit=crop&w=1000&q=85'
+};
+
+async function request(path, options = {}) {
+  const response = await fetch(`${API}${path}`, { ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
+  const raw = await response.text();
+  let data; try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
+  if (!response.ok) { const e = new Error(data?.message || data?.error || `Request failed (${response.status})`); e.status = response.status; throw e; }
+  return data;
+}
+const unwrap = (v) => Array.isArray(v) ? v : (v?.events || v?.registrations || v?.data || v?.items || v?.value || []);
+const value = (obj, ...keys) => keys.map(k => obj?.[k]).find(x => x !== undefined && x !== null && x !== '');
+function normalizeEvent(e = {}) {
+  const title = value(e, 'title', 'name', 'event_name') || 'Campus gathering';
+  const category = String(value(e, 'category', 'type', 'event_type') || title).toLowerCase();
+  const key = category.includes('tech') || category.includes('hack') || category.includes('computer') ? 'tech' : category.includes('music') || category.includes('concert') ? 'music' : category.includes('film') || category.includes('movie') ? 'film' : category.includes('art') || category.includes('design') ? 'art' : 'campus';
+  return { ...e, id: value(e, 'id', 'event_id', 'uuid'), title, description: value(e, 'description', 'details', 'about') || 'No event description was provided.', category: value(e, 'category', 'type', 'event_type') || (key === 'tech' ? 'Tech & learning' : 'Campus'), date: value(e, 'date', 'event_date', 'start_time', 'datetime') || '', location: value(e, 'location', 'venue', 'place') || 'Location not provided', capacity: value(e, 'capacity', 'max_attendees', 'seats'), attendees: value(e, 'attendee_count', 'registrations_count', 'registered_count', 'seats_taken'), status: String(value(e, 'status', 'state') || 'open').toLowerCase(), image: value(e, 'image_url', 'image', 'cover_image') || art[key], key };
+}
+function App() {
+  const [page, setPage] = useState('discover');
+  const [events, setEvents] = useState([]); const [registrations, setRegistrations] = useState([]);
+  const [currentUserId, setCurrentUserId] = useState(() => localStorage.getItem('quadpulse-user-id') || '');
+  const [userIdDraft, setUserIdDraft] = useState(() => localStorage.getItem('quadpulse-user-id') || ''); const [profileOpen, setProfileOpen] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem('quadpulse-theme') || 'light');
+  const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
+  const [filter, setFilter] = useState('All events'); const [query, setQuery] = useState(''); const [selected, setSelected] = useState(null);
+  const [busyId, setBusyId] = useState(null); const [mobileOpen, setMobileOpen] = useState(false);
+  const [detail, setDetail] = useState(null); const [attendees, setAttendees] = useState([]);
+  const [userSearch, setUserSearch] = useState(''); const [userIndex, setUserIndex] = useState(null); const [searchingUsers, setSearchingUsers] = useState(false); const [userSearchOpen, setUserSearchOpen] = useState(false); const [userSearchError, setUserSearchError] = useState('');
+
+  async function loadEvents() { setLoading(true); setError(''); try { const data = await request('/api/events'); setEvents(unwrap(data).map(normalizeEvent)); } catch (e) { setError(e.message); } finally { setLoading(false); } }
+  async function loadRegistrations(userId = currentUserId) { if (!userId) { setRegistrations([]); return []; } try { const data = await request(`/api/me/registrations?user_id=${encodeURIComponent(userId)}`); const rows = unwrap(data); setRegistrations(rows); return rows; } catch (e) { setRegistrations([]); setNotice(`Could not load registrations for this user ID: ${e.message}`); return []; } }
+  useEffect(() => { loadEvents(); if (currentUserId) loadRegistrations(currentUserId); }, []);
+  useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 4500); return () => clearTimeout(t); }, [notice]);
+
+  const registeredIds = useMemo(() => new Set(registrations.map(r => String(value(r, 'event_id', 'eventId') ?? r?.event?.id ?? ''))), [registrations]);
+  const filtered = useMemo(() => events.filter(e => {
+    const matches = `${e.title} ${e.description} ${e.category} ${e.location}`.toLowerCase().includes(query.toLowerCase());
+    const c = filter === 'All events' || (filter === 'My registered' ? registeredIds.has(String(e.id)) : e.key === filter);
+    return matches && c;
+  }), [events, filter, query, registeredIds]);
+
+  async function openEvent(event) { setSelected(event); setDetail(event); setAttendees([]); if (!event.id) return; try { const d = await request(`/api/events/${encodeURIComponent(event.id)}`); setDetail(normalizeEvent(d?.event || d?.data || d)); } catch {} }
+  async function register(event) {
+    if (event.status !== 'open') { setNotice('This event is closed for registration.'); return; }
+    if (!currentUserId) { setProfileOpen(true); setUserIdDraft(''); setNotice('Add your API user ID before registering.'); return; }
+    setBusyId(event.id); try {
+      await request('/api/registrations', { method: 'POST', body: JSON.stringify({ event_id: event.id, user_id: currentUserId }) });
+      setNotice(`You’re registered for ${event.title}.`); await Promise.all([loadRegistrations(currentUserId), loadEvents()]); setSelected(null);
+    } catch (e) { setNotice(e.status === 409 ? 'You’re already registered for this event.' : e.message); if (e.status === 409) await loadRegistrations(); }
+    finally { setBusyId(null); }
+  }
+  async function applyUserId() { const id = userIdDraft.trim(); if (!id) return; localStorage.setItem('quadpulse-user-id', id); setCurrentUserId(id); setProfileOpen(false); setFilter('My registered'); changePage('discover'); await loadRegistrations(id); }
+  async function saveUserId(e) { e.preventDefault(); await applyUserId(); }
+  async function selectUser(user) { if (!user.userId) { setNotice('This result does not include a user ID.'); return; } const id = String(user.userId); localStorage.setItem('quadpulse-user-id', id); setUserIdDraft(id); setCurrentUserId(id); setUserSearchOpen(false); setUserSearch(''); setProfileOpen(false); setFilter('My registered'); changePage('discover'); setNotice(`Selected ${user.name} · loading their registrations.`); await loadRegistrations(id); }
+  function toggleTheme() { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); localStorage.setItem('quadpulse-theme', next); }
+  async function loadAttendees(event) { if (!event.id) return; try { const data = await request(`/api/events/${encodeURIComponent(event.id)}/registrations`); setAttendees(unwrap(data)); } catch (e) { setNotice(`Attendee list unavailable: ${e.message}`); } }
+  async function loadUserIndex() {
+    if (userIndex) return userIndex;
+    setSearchingUsers(true); setUserSearchError('');
+    const records = [...registrations]; let accessibleLists = 0;
+    try {
+      for (let i = 0; i < events.length; i += 4) {
+        const batch = events.slice(i, i + 4);
+        const responses = await Promise.allSettled(batch.filter(e => e.id).map(e => request(`/api/events/${encodeURIComponent(e.id)}/registrations`)));
+        for (const result of responses) if (result.status === 'fulfilled') { accessibleLists++; records.push(...unwrap(result.value)); }
+      }
+      const unique = new Map();
+      for (const record of records) {
+        const person = record?.users || record?.user || record?.student || record?.attendee || record?.profile || record;
+        const name = value(person, 'name', 'full_name', 'fullName', 'student_name', 'attendee_name', 'username') || [person?.first_name, person?.last_name].filter(Boolean).join(' ');
+        const userId = value(record, 'user_id', 'userId', 'student_id', 'studentId') || value(person, 'user_id', 'userId', 'user_uuid', 'student_id', 'studentId', 'uid', 'id');
+        const enrollment = value(person, 'enrollment', 'enrolment', 'enrollment_id', 'enrolment_id', 'enrollment_number', 'enrolment_number', 'enrollment_no', 'enrolment_no', 'student_enrollment', 'student_enrolment', 'roll_number', 'roll_no', 'registration_number');
+        const email = value(person, 'email', 'student_email', 'attendee_email');
+        if (!name && !userId && !enrollment) continue;
+        const key = String(userId || enrollment || email || name).toLowerCase();
+        if (!unique.has(key)) unique.set(key, { name: name || (userId ? `User ${userId}` : email || 'Unnamed user'), userId, enrollment, email });
+      }
+      const result = [...unique.values()]; setUserIndex(result);
+      if (!accessibleLists && !registrations.length) setUserSearchError('The API did not return any attendee records you can search.');
+      return result;
+    } catch (e) { setUserSearchError(e.message); setUserIndex([]); return []; }
+    finally { setSearchingUsers(false); }
+  }
+  const userResults = (userIndex || []).filter(user => `${user.name} ${user.userId || ''} ${user.enrollment || ''} ${user.email || ''}`.toLowerCase().includes(userSearch.trim().toLowerCase())).slice(0, 8);
+  async function submitUserSearch(e) { e.preventDefault(); setUserSearchOpen(true); if (userSearch.trim()) await loadUserIndex(); }
+  const changePage = p => { setPage(p); setMobileOpen(false); };
+
+  return <div className="app-shell" data-theme={theme}>
+    <div className="announcement"><Sparkles size={14}/> Good things happen when campus comes together <span className="announce-dot">·</span> Find your next favorite thing</div>
+    <header className="topbar"><a className="brand" href="#" onClick={e => {e.preventDefault();changePage('discover')}}><span className="brand-mark"><span/></span><span>quad<span className="brand-bold">pulse</span><small>YOUR CAMPUS, IN MOTION</small></span></a>
+      <button className="mobile-menu" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Toggle navigation"><Menu/></button>
+      <nav className={mobileOpen ? 'nav nav-open' : 'nav'}><button className={page==='discover'?'nav-link active':'nav-link'} onClick={()=>changePage('discover')}>Discover</button><button className={page==='organizer'?'nav-link active':'nav-link'} onClick={()=>changePage('organizer')}>Organizer studio</button><button className={page==='admin'?'nav-link active':'nav-link'} onClick={()=>changePage('admin')}>Campus reports</button><div className="user-search-wrap"><form className="user-search" onSubmit={submitUserSearch}><Search size={17}/><input aria-label="Search users by name, user ID, or enrollment" placeholder="Search people by name or ID" value={userSearch} onFocus={()=>setUserSearchOpen(true)} onChange={e=>{setUserSearch(e.target.value);setUserSearchOpen(true)}}/>{userSearch&&<button type="button" className="search-clear" onClick={()=>{setUserSearch('');setUserSearchError('');setUserSearchOpen(false)}} aria-label="Clear search"><X size={14}/></button>}<button type="submit" className="search-submit" aria-label="Search users"><ArrowRight size={16}/></button></form>{userSearchOpen&&userSearch.trim()&&<div className="user-search-results"><div className="search-results-title">PEOPLE <span>NAME · USER ID · ENROLLMENT</span></div>{searchingUsers?<div className="search-result-empty"><LoaderCircle size={15} className="spin"/> Searching attendee records…</div>:userSearchError?<div className="search-result-empty">{userSearchError}</div>:userIndex===null?<button className="search-result-empty search-load" onClick={submitUserSearch}>Search records available to your account <ArrowRight size={14}/></button>:userResults.length?userResults.map((person,i)=><button type="button" className="user-result" key={person.userId||person.enrollment||person.email||i} onClick={()=>selectUser(person)}><span className="user-result-avatar">{person.name.charAt(0).toUpperCase()}</span><span className="user-result-info"><strong>{person.name}</strong><small>{person.userId?`ID ${person.userId}`:'ID not provided'}{person.enrollment?` · Enrollment ${person.enrollment}`:''}{person.email?` · ${person.email}`:''}</small></span><span className="select-user-label">Select</span></button>):<div className="search-result-empty">No matching user records were returned.</div>}<button className="search-results-close" onClick={()=>setUserSearchOpen(false)}>Close</button></div>}</div></nav>
+      <button className="theme-toggle" onClick={toggleTheme} aria-label={`Switch to ${theme==='dark'?'light':'dark'} mode`} title={`Switch to ${theme==='dark'?'light':'dark'} mode`}>{theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}<span>{theme==='dark'?'Light':'Dark'}</span></button>
+      <div className="profile-wrap"><button className="my-events" onClick={()=>{if(currentUserId){setFilter('My registered');changePage('discover')}setProfileOpen(!profileOpen)}}><Ticket size={16}/> My events <span className="count-pill">{registrations.length}</span></button>{profileOpen&&<form className="profile-menu" onSubmit={saveUserId}><strong>API user ID</strong><span>This identifies your registration records. It is not a password.</span><input value={userIdDraft} onChange={e=>setUserIdDraft(e.target.value)} placeholder="Paste your user UUID" aria-label="API user ID"/><button type="submit">Save ID</button>{currentUserId&&<button className="clear-profile" type="button" onClick={()=>{localStorage.removeItem('quadpulse-user-id');setCurrentUserId('');setUserIdDraft('');setRegistrations([]);setProfileOpen(false)}}>Clear saved ID</button>}</form>}</div>
+    </header>
+    {page === 'discover' && <main>
+      <section className="hero"><div className="hero-copy"><div className="eyebrow"><span className="eyebrow-line"/> THE CAMPUS IS YOURS</div><h1>Make room for<br/><em>something new.</em></h1><p>From late-night ideas to live music under the stars, find the moments that make campus feel like yours.</p><button className="hero-cta" onClick={()=>document.getElementById('event-grid')?.scrollIntoView({behavior:'smooth'})}>Explore events <ArrowRight size={17}/></button><div className="hero-foot"><span><span className="live-dot"/> Happening on campus</span><span>{events.length ? `${events.length} events to explore` : 'New moments await'}</span></div></div><div className="hero-art"><img src={art.campus} alt="Students enjoying campus together"/><div className="art-sticker"><span>MAKE</span><strong>MEMORIES</strong><span>NOT PLANS ★</span></div><div className="art-note"><span className="note-star">✳</span><span>Good things<br/>are happening.</span></div></div></section>
+      <section className="events-section" id="event-grid"><div className="section-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> FIND YOUR PEOPLE</div><h2>What’s happening<span className="period">.</span></h2><p>A little curiosity goes a long way.</p></div><label className="searchbox"><Search size={17}/><input placeholder="Try ‘music’ or ‘workshop’" value={query} onChange={e=>setQuery(e.target.value)}/>{query&&<button onClick={()=>setQuery('')} aria-label="Clear search"><X size={14}/></button>}</label></div>
+        <div className="filters">{[['All events','All'],['tech','Tech & hack'],['music','Music & arts'],['film','Clubs & film'],['art','Design & art'],['My registered','My registered']].map(([f,l])=><button key={f} className={filter===f?'filter active-filter':'filter'} onClick={()=>setFilter(f)}>{l}</button>)}</div>
+        {error && <div className="error-banner"><TriangleAlert size={18}/><div><strong>We couldn’t load the events.</strong><span>{error} · Check your connection and try again.</span></div><button className="retry" onClick={loadEvents}>Try again</button></div>}
+        {loading ? <div className="loading"><LoaderCircle className="spin"/> Finding campus events…</div> : filtered.length ? <div className="event-grid">{filtered.map((event,i)=><EventCard key={event.id??i} event={event} registered={registeredIds.has(String(event.id))} onOpen={openEvent} onRegister={register} busy={busyId===event.id}/>)}</div> : <div className="empty"><span className="empty-icon">✳</span><h3>{filter==='My registered'?'Your next campus moment starts here.':'Nothing on this list just yet.'}</h3><p>{filter==='My registered'?'Register for an event and it’ll show up here.':'Try another search or category.'}</p><button className="text-button" onClick={()=>{setFilter('All events');setQuery('')}}>See all events <ArrowRight size={15}/></button></div>}
+      </section><footer className="footer"><span>quadpulse <span className="footer-dot">✳</span> FIND YOUR CAMPUS MOMENT</span><span>Made for the in-between moments.</span></footer>
+    </main>}
+    {page === 'organizer' && <main className="secondary-page"><div className="eyebrow"><span className="eyebrow-line"/> FOR THE PEOPLE WHO MAKE IT HAPPEN</div><h1>Organizer <em>studio.</em></h1><p className="secondary-intro">Keep an eye on the events you’re bringing to life.</p><div className="panel"><div className="panel-head"><div><h2>Campus events</h2><p>Event details and attendee lists are provided by the campus API.</p></div><span className="panel-count">{events.length} EVENTS</span></div>{loading?<div className="loading"><LoaderCircle className="spin"/> Loading your event list…</div>:events.length?<div className="organizer-list">{events.map((e,i)=><article className="organizer-row" key={e.id??i}><div className="row-date">{dateBits(e.date)}</div><div className="row-main"><strong>{e.title}</strong><span><MapPin size={13}/>{e.location}</span></div><span className="category-label">{e.category}</span><button className="outline-button" onClick={()=>{openEvent(e);loadAttendees(e)}}><Users size={15}/> Attendees</button></article>)}</div>:<p className="muted-empty">No events are available to display.</p>}</div><p className="api-note">Event creation isn’t available in the endpoint list shown in your API screenshot, so this studio displays the events and attendee information the API supports.</p></main>}
+    {page === 'admin' && <main className="secondary-page"><div className="eyebrow"><span className="eyebrow-line"/> A PULSE CHECK FOR CAMPUS</div><h1>Campus <em>reports.</em></h1><p className="secondary-intro">A clear view of the events bringing people together.</p><div className="report-grid"><div className="report-card"><span>EVENTS ON CAMPUS</span><strong>{loading?'—':events.length}</strong><p>Events currently available to browse</p></div><div className="report-card"><span>REGISTRATIONS</span><strong>{loading?'—':registrations.length}</strong><p>Registrations on this device’s current profile</p></div><div className="report-card"><span>EVENT CATEGORIES</span><strong>{new Set(events.map(e=>e.category)).size}</strong><p>Different kinds of moments to discover</p></div></div><div className="panel"><div className="panel-head"><div><h2>Event overview</h2><p>Details available from the events endpoint</p></div><button className="outline-button" onClick={loadEvents}>Refresh list</button></div><div className="organizer-list">{events.map((e,i)=><article className="organizer-row" key={e.id??i}><div className="row-date">{dateBits(e.date)}</div><div className="row-main"><strong>{e.title}</strong><span>{e.category} · {e.location}</span></div><span className="category-label">{e.attendees??'—'} registered</span></article>)}</div></div><p className="api-note">Attendance analytics and audit logs in the design need reporting endpoints that aren’t listed in the supplied API screenshot. Counts here come directly from the endpoints that are available.</p></main>}
+
+    {selected&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null)}}><section className="modal" role="dialog" aria-modal="true" aria-label="Event details"><button className="modal-close" onClick={()=>setSelected(null)} aria-label="Close"><X/></button><div className="modal-image"><img src={detail?.image||selected.image} alt=""/><span>{detail?.category||selected.category}</span></div><div className="modal-content"><div className="eyebrow"><span className="eyebrow-line"/> YOUR NEXT CAMPUS MOMENT</div><h2>{detail?.title||selected.title}</h2><p className="modal-description">{detail?.description||selected.description}</p><div className="modal-meta"><span><CalendarDays size={16}/>{formatDate(detail?.date||selected.date)}</span><span><MapPin size={16}/>{detail?.location||selected.location}</span></div><div className="register-form"><h3>Save your spot</h3><p>This API needs a user ID to attach a registration. Add your ID here or from the My events menu.</p>{currentUserId?<div className="current-user-id">Using API user ID <strong>{currentUserId}</strong></div>:<div className="form-grid"><label>API user ID<input value={userIdDraft} onChange={e=>setUserIdDraft(e.target.value)} placeholder="Paste your user UUID"/></label><button className="outline-button save-id-button" onClick={applyUserId} disabled={!userIdDraft.trim()}>Save ID</button></div>}<button className="hero-cta register-submit" disabled={!currentUserId||busyId===selected.id||registeredIds.has(String(selected.id))} onClick={()=>register(selected)}>{registeredIds.has(String(selected.id))?<><Check size={16}/> You’re registered</>:busyId===selected.id?<><LoaderCircle className="spin" size={16}/> Registering…</>:!currentUserId?'Save your ID to continue':<>Register for free <ArrowRight size={16}/></>}</button><small>The user ID is only the identifier the API uses for registrations. No password or login is involved.</small></div>{page==='organizer'&&<div className="attendee-panel"><div className="attendee-heading"><div><h3>Attendee list</h3><p>Registration records returned for this event</p></div><span>{attendees.length}</span></div>{attendees.length?<div className="attendee-list">{attendees.map((a,i)=>{const person=a?.users||a?.user||a;const personId=value(a,'user_id')||value(person,'id');const label=value(person,'name','full_name','attendee_name')||`User ${personId||''}`;return <div key={a.id??a.email??i}><span className="host-avatar">{String(label).charAt(0)}</span><span><strong>{label}</strong><small>{value(person,'email','attendee_email')||personId||'Registered'}</small></span></div>})}</div>:<p className="attendee-empty">No attendee records returned yet.</p>}</div>}</div></section></div>}
+    {notice&&<div className="toast" role="status"><span className="toast-mark">✳</span>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss"><X size={15}/></button></div>}
+  </div>;
+}
+function EventCard({event:e,registered,onOpen,onRegister,busy}) { const closed=e.status!=='open'; return <article className="event-card"><button className="card-image" onClick={()=>onOpen(e)} aria-label={`View ${e.title}`}><img src={e.image} alt=""/><span className="image-tag">{e.category}</span>{closed&&<span className="event-status closed-status">Closed</span>}<span className="image-arrow"><ArrowRight size={17}/></span></button><div className="card-content"><div className="event-date"><CalendarDays size={14}/>{formatDate(e.date)}</div><button className="event-title" onClick={()=>onOpen(e)}>{e.title}</button><p className="event-description">{e.description}</p><div className="event-location"><MapPin size={14}/><span>{e.location}</span>{e.capacity&&<span className="seat-count">{e.attendees??'—'} / {e.capacity} spots</span>}</div><div className="card-bottom"><span className="host-label"><span className="host-avatar">{e.title.charAt(0)}</span> {e.organizer_id?`Organizer ${e.organizer_id.slice(-4)}`:'Campus community'}</span><button className={registered?'card-rsvp registered':'card-rsvp'} disabled={busy||registered||closed} onClick={()=>onRegister(e)}>{registered?<><Check size={14}/> Joined</>:busy?<LoaderCircle size={14} className="spin"/>:closed?'Closed':'I’m in'}{!registered&&!busy&&!closed&&<ArrowRight size={14}/>}</button></div></div></article> }
+function formatDate(d) { if(!d)return 'Date to be announced'; const date=new Date(d); return Number.isNaN(date.getTime())?String(d):new Intl.DateTimeFormat('en',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}).format(date); }
+function dateBits(d){if(!d)return <><b>—</b><span>TBD</span></>;const dt=new Date(d);return Number.isNaN(dt.getTime())?<><b>—</b><span>TBD</span></>:<><b>{new Intl.DateTimeFormat('en',{day:'2-digit'}).format(dt)}</b><span>{new Intl.DateTimeFormat('en',{month:'short'}).format(dt).toUpperCase()}</span></>}
+
+createRoot(document.getElementById('root')).render(<React.StrictMode><App/></React.StrictMode>);
